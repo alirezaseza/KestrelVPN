@@ -12,7 +12,7 @@ composeBom = "2025.02.00"
 navigationCompose = "2.8.9"
 material = "1.12.0"
 # DI, Persistence, Background
-hilt = "2.56.2"
+hilt = "2.61"
 androidxHilt = "1.2.0"
 room = "2.7.1"
 datastore = "1.1.7"
