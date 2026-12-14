@@ -1,0 +1,50 @@
+name: Setup Android build
+description: JDK 17, Go, NDK, cached libbox.aar, Gradle (with a verified Gradle download)
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "17"
+    - uses: actions/setup-go@v5
+      with:
+        go-version: "1.24"
+    - name: Accept licenses and find NDK
+      shell: bash
+      run: |
+        SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$SDKM" --licenses >/dev/null || true
+        if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+        else
+          "$SDKM" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+        fi
+    - name: Cache libbox
+      id: libbox
+      uses: actions/cache@v4
+      with:
+        path: app/libs/libbox.aar
+        key: libbox-${{ hashFiles('scripts/build-libbox.sh') }}
+    - name: Build libbox
+      if: steps.libbox.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-libbox.sh
+    - name: Pin the Gradle distribution checksum
+      shell: bash
+      run: |
+        # The checksum comes from gradle.org over HTTPS, so the later download is verified against it
+        # and gradlew can run in strict mode (KESTREL_REQUIRE_SHA=1).
+        PROPS=gradle/wrapper/gradle-wrapper.properties
+        if ! grep -q '^distributionSha256Sum=' "$PROPS"; then
+          URL="$(sed -n 's/^distributionUrl=//p' "$PROPS" | sed 's#\\##g')"
+          SUM="$(curl -fsSL "$URL.sha256" | tr -d '[:space:]')"
+          echo "$SUM" | grep -Eq '^[0-9a-f]{64}$' || { echo "bad checksum from gradle.org"; exit 1; }
+          echo "distributionSha256Sum=$SUM" >> "$PROPS"
+        fi
+        echo "KESTREL_REQUIRE_SHA=1" >> "$GITHUB_ENV"
+    - uses: gradle/actions/setup-gradle@v4
+    - name: Make gradlew executable
+      shell: bash
+      run: chmod +x gradlew

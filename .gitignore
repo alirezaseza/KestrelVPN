@@ -1,0 +1,17 @@
+*.iml
+*.jks
+*.keystore
+*.pyc
+.gradle/
+.idea/
+__pycache__/
+app/libs/libbox.aar
+build/
+keystore.properties
+local.properties
+.kotlin/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+.DS_Store

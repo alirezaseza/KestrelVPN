@@ -1,0 +1,77 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pre-flight (braces, packages, imports, coroutine safety, strings, version, manifest)
+        run: python3 scripts/preflight.py
+      - name: Preflight self-test
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+      - name: fa/en strings in sync
+        run: python3 scripts/check_i18n.py
+
+  debug:
+    name: Unit tests, lint, debug APK
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-android-build
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Lint
+        run: ./gradlew lintDebug --stacktrace
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            **/build/reports/tests/
+            **/build/reports/lint-results-*.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: "**/build/outputs/apk/debug/*.apk"
+
+  release:
+    name: Minified release build (R8) smoke test
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-android-build
+      - name: Assemble release (unsigned unless signing secrets are set)
+        env:
+          RELEASE_STORE_FILE: ${{ secrets.RELEASE_STORE_FILE }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-release
+          path: "**/build/outputs/apk/release/*.apk"
+          if-no-files-found: error
