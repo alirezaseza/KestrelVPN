@@ -57,7 +57,8 @@ KestrelVPN treats server selection as a staged pipeline: cheap checks first, exp
 - Chunked, adaptive-concurrency scheduler that backs off on weak or busy devices.
 - Three test intensities (Slow / Medium / Fast), separate defaults for Wi-Fi and mobile data, and a Data Saver mode that skips speed downloads.
 - Configurable minimum speed (default 0.2 Mbit/s) and speed-test payload (0.2–0.5 MB).
-- **Hunt Mode**: a three-round tournament — ping qualifiers, speed showdown, stability finals — that crowns the single best server.
+- **Hunt Mode**: a resumable three-round tournament. By default, Round 1 ping-tests up to 10,000 candidates; Round 2 speed-tests up to 40 survivors; Round 3 rechecks up to five finalists and can repeat the download measurement before selecting a winner. Progress is persisted per network, so interrupted hunts can resume.
+- Offline-aware probing: a failed server probe is not recorded as a server failure when the phone is offline or its physical network changed during the test; workers wait and retry instead.
 - Silent background ranking (skipped while connected, offline or when Data Saver is on) and periodic subscription refresh through WorkManager.
 
 **Routing and privacy**
