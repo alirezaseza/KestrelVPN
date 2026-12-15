@@ -109,6 +109,69 @@ flowchart LR
 
 More detail, including the design rules and the refactor plan, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+## Internal architecture and runtime invariants
+
+KestrelVPN is organized around explicit boundaries between presentation, application orchestration, domain contracts, persistence and the native proxy runtime. The goal is to keep Android lifecycle code and libbox-specific details out of ranking and policy logic, so the parts that decide which server to use can be tested independently from the parts that create a VPN interface.
+
+### Component boundaries
+
+| Boundary | Main components | Responsibility and contract |
+|---|---|---|
+| Presentation | Compose screens, HomeViewModel, ServerListViewModel, SettingsViewModel | Render state and translate user actions into application commands. Long-running work is exposed as coroutine/Flow state rather than performed in composables. |
+| Application orchestration | SmartConnectEngine, HuntModeOrchestrator, ChunkedTestScheduler | Coordinate search, resumable tournament rounds, bounded work and cancellation. These components do not own Android UI widgets. |
+| Domain | ProxyConfig, TestResult, ConnectionSnapshot, repository/core interfaces | Represent protocol-independent configuration, measurements and connection state. |
+| Data | SubscriptionFetcher, ProxyLinkParser, ConfigNormalizer, Room DAOs, DataStore | Convert untrusted remote text into canonical configuration records, persist measurements and retain user preferences. |
+| Probe runtime | ProxyProbePipeline, SingBoxProxyCore, ProbeProtector | Execute isolated measurements through a temporary local sing-box instance, with explicit network binding/protection. |
+| VPN runtime | KestrelVpnService, VpnConnectionManager, TunnelHealthProbe, FailoverPolicy | Own the Android VPN service lifecycle, TUN interface, active proxy instance, health checks and server transitions. |
+| Platform integration | PlatformBridge, LibboxContract, PlatformNetwork | Adapt Android callbacks and network state to the libbox API expected by the pinned native core. |
+
+Hilt modules provide the object graph. Kotlin Flow carries repository and connection state; Room is the durable store for imported configurations, per-network measurements and resumable hunt state, while DataStore stores user-facing preferences.
+
+### Identity, measurements and network-scoped state
+
+A share link is not used as a database identity. Import passes through parsing and normalization to produce a canonical key. This lets equivalent representations of the same endpoint collapse into one logical configuration while keeping display names and aliases separate from endpoint identity.
+
+Measurements are keyed by both canonical configuration identity and a physical-network identity. Wi-Fi and mobile networks therefore do not share a single global quality verdict. A result that was excellent on one access network is not assumed to be excellent on another. Network identity changes invalidate the assumptions of an in-progress probe rather than silently attributing a network transition to a failed proxy.
+
+The stored result is more than a ping value: it tracks latency, jitter, speed-test completion, score/tier, reliability history and timestamps. The scorer combines current measurements with an exponential moving reliability signal; a missing speed measurement is not equivalent to a measured zero-throughput result.
+
+### Probe pipeline: isolate, measure, commit
+
+The benchmark engine deliberately separates cheap rejection from expensive end-to-end testing:
+
+1. **Preflight / stage 0:** resolve the endpoint and perform a direct TCP/TLS reachability check against an IP literal where applicable. This is a prefilter, not proof that the proxy protocol works.
+2. **Protocol-level ping:** create a temporary sing-box instance with a loopback-only SOCKS inbound, a random port and per-instance authentication. The probe is routed through that instance, not through the system's default application traffic path.
+3. **Download measurement:** only candidates that pass the previous stage are eligible for the optional throughput test. The configured payload size and test mode bound the work and data cost.
+4. **Result persistence:** measurements are scored and saved for the active network key. Failure cooldowns prevent repeatedly spending radio, CPU and battery on a server that has just failed.
+
+Probe execution is bounded by the chunk scheduler. The scheduler adapts concurrency to device resources and recent outcomes, pauses or backs off when the device is under pressure, and yields between chunks. This is a back-pressure design: a large subscription does not translate into thousands of simultaneously active native processes or sockets.
+
+### Smart Connect versus Hunt Mode
+
+These are intentionally different algorithms:
+
+- **Smart Connect** is latency-to-first-usable-server oriented. It rechecks the previous known-good server first. If that fails, it ranks and speed-tests a small set of known candidates, then scans additional candidates in short time-boxed chunks. It can stop when a clearly better candidate emerges or a server meets the minimum usable-speed threshold.
+- **Hunt Mode** is a deeper comparative search. It persists its round state and narrows a large candidate set through ping qualification, a speed-test shortlist and a final recheck of the strongest candidates. The default limits are configurable; the README feature summary describes the current defaults, not hard protocol limits.
+
+This separation avoids making every ordinary connection wait for an exhaustive tournament while still providing a deliberate high-effort search mode.
+
+### VPN lifecycle, routing and failover
+
+The Android VpnService owns the TUN descriptor and the embedded sing-box instance. The connection manager sends commands and exposes a state snapshot; it does not itself implement packet forwarding. The service builds the TUN parameters, applies the split-tunnel plan, starts libbox and supervises the active instance.
+
+The routing policy is assembled in SingBoxConfigBuilder. It includes the selected outbound, DNS strategy, IPv4/IPv6 behavior and direct/bypass rules. Per-app routing is represented as an explicit plan rather than being scattered across UI code. The service's health probe tests through the active tunnel, while physical-network availability is observed through Android connectivity APIs.
+
+On a failed active connection, the failover policy selects another eligible candidate and replaces the proxy runtime while retaining the TUN boundary. If no candidate can be brought up, the design prefers a blocked connection over silently routing protected traffic outside the VPN. Android's own lockdown / “Block connections without VPN” remains a system-level control and is not claimed to be implemented by the application.
+
+### Failure semantics and testability
+
+- Coroutine cancellation is control flow: cancellable operations must rethrow CancellationException rather than converting it into a server failure.
+- Offline state and physical-network changes are not proxy-quality measurements. The connectivity gate delays or retries work instead of poisoning a server's score.
+- Libbox API assumptions are checked at the integration boundary by LibboxContract, so a mismatched native AAR fails with a diagnostic instead of failing later in the tunnel lifecycle.
+- Policy-heavy components (scoring, selection, split-tunnel planning, failover, TUN reuse, parser normalization and hunt orchestration) have unit tests. Tests validate invariants and edge cases; they do not replace device testing against real Android VPN implementations and real carrier networks.
+
+For implementation-level diagrams and the current refactor plan, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For real-device validation, use [docs/DEVICE_TEST_CHECKLIST.md](docs/DEVICE_TEST_CHECKLIST.md).
+
 ## Supported protocols and transports
 
 | | |
